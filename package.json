@@ -3,13 +3,34 @@
   "version": "0.2.0",
   "description": "Registers OmniRoute (diegosouzapw/OmniRoute) as a model provider in the Pi coding agent, with named server profiles",
   "license": "MIT",
+  "author": "mingming1509",
   "type": "module",
-  "private": true,
   "keywords": [
     "pi-package",
     "pi-extension",
-    "omniroute"
+    "pi",
+    "pi-coding-agent",
+    "omniroute",
+    "llm",
+    "provider"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mingming1509/pi-provider-omniroute.git"
+  },
+  "homepage": "https://github.com/mingming1509/pi-provider-omniroute#readme",
+  "bugs": {
+    "url": "https://github.com/mingming1509/pi-provider-omniroute/issues"
+  },
+  "files": [
+    "index.ts",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
   "pi": {
     "extensions": [
       "./index.ts"

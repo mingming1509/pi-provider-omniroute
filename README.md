@@ -2,7 +2,7 @@
 
 Pi coding agent extension for [OmniRoute](https://github.com/diegosouzapw/OmniRoute), the self-hosted AI gateway.
 
-**Install:** `pi install git:github.com/mingming1509/pi-provider-omniroute`
+**Install:** `pi install npm:pi-provider-omniroute`
 
 Discovers your OmniRoute models on startup and registers them as the `omniroute` provider. Supports multiple OmniRoute servers through named profiles.
 
