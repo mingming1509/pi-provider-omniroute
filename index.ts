@@ -35,6 +35,12 @@ const DEFAULT_CONTEXT_WINDOW = 128_000;
 const PI_THINKING_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 /** Levels Pi offers by default; xhigh and max are opt-in and only offered when mapped. */
 const DEFAULT_ON_LEVELS = new Set(["minimal", "low", "medium", "high"]);
+/** Tiers OmniRoute accepts in an id suffix (`chatgpt/gpt-6.2-sol-high`), longest first. */
+const SUFFIX_TIERS = ["minimal", "medium", "xhigh", "ultra", "none", "high", "low", "max"] as const;
+/** OmniRoute's catalog prefix for a model with thinking forced off. */
+const NO_THINK_PREFIX = "no-think/";
+
+type ThinkingMap = Record<string, string | null>;
 
 const validAlias = /^[a-z][a-z0-9-]{0,31}$/;
 const providerId = (alias: string) => (alias === "default" ? PROVIDER_ID : `${PROVIDER_ID}-${alias}`);
@@ -82,8 +88,10 @@ interface OmniRouteModel {
 	input_modalities?: string[];
 	capabilities?: {
 		tool_calling?: boolean;
+		/** OmniRoute's guess (true unless the id looks non-reasoning); `thinking` is authoritative. */
 		reasoning?: boolean;
 		thinking?: boolean;
+		supportsThinking?: boolean;
 		vision?: boolean;
 		effort_tiers?: string[];
 	};
@@ -95,13 +103,86 @@ const positive = (value: unknown): number | undefined =>
 	typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 const price = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0);
 
+const tiersOf = (m: OmniRouteModel | undefined): string[] =>
+	Array.isArray(m?.capabilities?.effort_tiers) ? m.capabilities.effort_tiers.filter((t) => typeof t === "string") : [];
+
+/**
+ * The fixed tier of an effort variant: `chatgpt/gpt-6.2-sol-high` is
+ * `chatgpt/gpt-6.2-sol` pinned to `high`. It counts only when the base id is
+ * in the same catalog, and the base, if it lists tiers, lists this one; so a
+ * model whose own name ends in a tier word (Devin's literal ids,
+ * `nemotron-3-ultra`, a `qwen3-max` beside `qwen3`) is not taken for a variant.
+ */
+function variantTier(id: string, catalog: ReadonlyMap<string, OmniRouteModel>): string | undefined {
+	const tier = SUFFIX_TIERS.find((t) => id.endsWith(`-${t}`));
+	if (!tier) return undefined;
+	const base = catalog.get(id.slice(0, -(tier.length + 1)));
+	if (!base) return undefined;
+	const baseTiers = tiersOf(base);
+	return baseTiers.length === 0 || baseTiers.includes(tier) ? tier : undefined;
+}
+
+/**
+ * Whether Pi should treat the model as a thinking model. OmniRoute's
+ * `thinking`/`supportsThinking` flag is authoritative when present; its
+ * `reasoning` flag is a name-based guess, used only when nothing better exists.
+ */
+function thinks(m: OmniRouteModel): boolean {
+	const caps = m.capabilities ?? {};
+	if (m.id.startsWith(NO_THINK_PREFIX)) return false;
+	const flag = typeof caps.thinking === "boolean" ? caps.thinking : caps.supportsThinking;
+	if (typeof flag === "boolean") return flag;
+	if (Array.isArray(caps.effort_tiers) && caps.effort_tiers.length > 0) return true;
+	return caps.reasoning === true;
+}
+
+/**
+ * Pi levels for a model that picks its effort per request.
+ *
+ * OmniRoute's effort vocabulary is none|low|medium|high|xhigh|max (plus
+ * Codex's `ultra`, which has no Pi level). When the model lists its tiers,
+ * Pi offers exactly those; otherwise Pi's default low/medium/high. Pi's
+ * `minimal` is never sent unless declared: OmniRoute does not know it.
+ *
+ * `off` sends `none`, OmniRoute's documented "no thinking" value (its own
+ * no-think models send it). Without it Pi's off would send nothing and the
+ * model would think at its default, and pi-effort's `/effort default` (which
+ * removes the off field) could not differ from `/effort off`.
+ */
+function adjustableMap(tiers: readonly string[]): ThinkingMap {
+	const map: ThinkingMap = { off: "none", minimal: null };
+	if (PI_THINKING_LEVELS.some((level) => tiers.includes(level))) {
+		for (const level of PI_THINKING_LEVELS) {
+			if (tiers.includes(level)) map[level] = level;
+			else if (DEFAULT_ON_LEVELS.has(level)) map[level] = null;
+		}
+	}
+	return map;
+}
+
+/**
+ * Pi levels for an effort variant: only its own tier, and no off. OmniRoute
+ * lanes disagree on whether a request's `reasoning_effort` or the id suffix
+ * wins, so Pi must send the suffix's own value. Pi has no level above `max`,
+ * so an `-ultra` variant shows as `max` and sends `ultra`.
+ */
+function pinnedMap(tier: string): ThinkingMap {
+	const map: ThinkingMap = { off: null };
+	for (const level of PI_THINKING_LEVELS) map[level] = null;
+	if (tier === "ultra") map.max = "ultra";
+	else map[tier] = tier;
+	return map;
+}
+
 /** Map OmniRoute's per-model metadata onto Pi's chat-model config. */
-function toPiModel(m: OmniRouteModel): ProviderModelConfig {
+function toPiModel(m: OmniRouteModel, catalog: ReadonlyMap<string, OmniRouteModel>): ProviderModelConfig {
 	const caps = m.capabilities ?? {};
 	const contextWindow = positive(m.context_length) ?? positive(m.max_input_tokens) ?? DEFAULT_CONTEXT_WINDOW;
 	const maxTokens = Math.min(positive(m.max_output_tokens) ?? Math.min(16_384, contextWindow), MAX_OUTPUT_CEILING);
 	const vision = caps.vision === true || (Array.isArray(m.input_modalities) && m.input_modalities.includes("image"));
-	const reasoning = caps.reasoning === true || caps.thinking === true;
+	const tier = variantTier(m.id, catalog);
+	// A `-none` variant is fixed at no thinking: send nothing and let the suffix apply.
+	const reasoning = thinks(m) && tier !== "none";
 
 	const model: ProviderModelConfig = {
 		id: m.id,
@@ -117,22 +198,8 @@ function toPiModel(m: OmniRouteModel): ProviderModelConfig {
 			cacheWrite: price(m.pricing?.cache_creation),
 		},
 	};
-
-	// OmniRoute's effort vocabulary is none|low|medium|high|xhigh|max, and some
-	// models declare the tiers they accept. Offer exactly those in Pi, send
-	// "none" for Pi's "off" when declared, and never send Pi's "minimal", which
-	// OmniRoute does not know, unless a model declares it.
 	if (reasoning) {
-		const tiers = Array.isArray(caps.effort_tiers) ? caps.effort_tiers.filter((t) => typeof t === "string") : [];
-		const map: Record<string, string | null> = { minimal: null };
-		if (PI_THINKING_LEVELS.some((level) => tiers.includes(level))) {
-			for (const level of PI_THINKING_LEVELS) {
-				if (tiers.includes(level)) map[level] = level;
-				else if (DEFAULT_ON_LEVELS.has(level)) map[level] = null;
-			}
-			if (tiers.includes("none")) map.off = "none";
-		}
-		(model as { thinkingLevelMap?: Record<string, string | null> }).thinkingLevelMap = map;
+		(model as { thinkingLevelMap?: ThinkingMap }).thinkingLevelMap = tier ? pinnedMap(tier) : adjustableMap(tiersOf(m));
 	}
 	return model;
 }
@@ -155,15 +222,13 @@ async function discover(url: string, key?: string, signal?: AbortSignal): Promis
 	}
 	// /v1/models also lists embedding, image, audio, rerank, ... rows; Pi only
 	// drives chat models, so keep rows whose `type` is absent or "chat".
-	const seen = new Set<string>();
-	const models: ProviderModelConfig[] = [];
+	const rows = new Map<string, OmniRouteModel>();
 	for (const row of body.data as OmniRouteModel[]) {
-		if (!row || typeof row.id !== "string" || !row.id || seen.has(row.id)) continue;
+		if (!row || typeof row.id !== "string" || !row.id || rows.has(row.id)) continue;
 		if (row.type !== undefined && row.type !== "chat") continue;
-		seen.add(row.id);
-		models.push(toPiModel(row));
+		rows.set(row.id, row);
 	}
-	return models;
+	return [...rows.values()].map((row) => toPiModel(row, rows));
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));

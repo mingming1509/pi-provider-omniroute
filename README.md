@@ -8,7 +8,7 @@ Discovers your OmniRoute models on startup and registers them as the `omniroute`
 
 ## Features
 
-- **Auto-discovery**: loads chat models from `/v1/models`, with context window, output limit, vision, reasoning levels and pricing
+- **Auto-discovery**: loads chat models from `/v1/models`, with context window, output limit, vision, thinking levels and pricing
 - **Native login**: `/login omniroute` saves your key in Pi's auth store
 - **Multiple servers**: add profiles such as `work`, which becomes the `omniroute-work` provider
 - **Fails gracefully**: Pi still starts if OmniRoute is down or not logged in yet
@@ -21,6 +21,19 @@ Discovers your OmniRoute models on startup and registers them as the `omniroute`
 ```
 
 At `/login`, press Enter to keep the default endpoint (`http://localhost:20128/v1`) or type another one. Then paste an API key from the OmniRoute dashboard (**API Keys**).
+
+## Thinking
+
+Models that OmniRoute reports as thinking models get Pi's thinking levels, so Pi's thinking selector and extensions such as [pi-effort](https://github.com/machine-made/pi-effort) work. The level is sent as `reasoning_effort`.
+
+| Model | Levels |
+|-------|--------|
+| Lists effort tiers (`chatgpt/gpt-6.2-sol`) | Those tiers, plus `off` |
+| No tier list (`auto/best-coding`) | `low`, `medium`, `high`, plus `off` |
+| Effort variant (`chatgpt/gpt-6.2-sol-high`) | Only its own tier. An `-ultra` variant shows as `max` |
+| `no-think/...`, or marked non-thinking | None |
+
+`off` sends `none`, which turns thinking off. pi-effort's `/effort default` sends nothing, so the model uses its own default.
 
 ## Multiple servers
 

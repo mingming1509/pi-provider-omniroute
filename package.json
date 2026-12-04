@@ -1,6 +1,6 @@
 {
   "name": "pi-provider-omniroute",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Registers OmniRoute (diegosouzapw/OmniRoute) as a model provider in the Pi coding agent, with named server profiles",
   "license": "MIT",
   "type": "module",
