@@ -57,3 +57,7 @@ Server URLs are saved in `~/.pi/agent/omniroute.json`. API keys stay in Pi's aut
 ```json
 { "modelOverrides": { "omniroute/glm/glm-5.3": { "contextWindow": 400000 } } }
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
