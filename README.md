@@ -11,7 +11,7 @@ Discovers your OmniRoute models on startup and registers them as the `omniroute`
 - **Auto-discovery**: loads chat models from `/v1/models`, with context window, output limit, vision, reasoning levels and pricing
 - **Native login**: `/login omniroute` saves your key in Pi's auth store
 - **Multiple servers**: add profiles such as `work`, which becomes the `omniroute-work` provider
-- **Works offline**: Pi still starts if OmniRoute is down, and `/login` stays available
+- **Fails gracefully**: Pi still starts if OmniRoute is down or not logged in yet
 
 ## Quick start
 
@@ -52,11 +52,19 @@ Server URLs are saved in `~/.pi/agent/omniroute.json`. API keys stay in Pi's aut
 
 **No OmniRoute models in `/model`.** Check the server with `curl http://localhost:20128/v1/models -H "Authorization: Bearer <key>"`, then run `/omniroute check`.
 
-**400 "exceeds the model's maximum context length".** The upstream model accepts less context than OmniRoute reports. Override it in `~/.pi/agent/models.json`:
+**400 "exceeds the model's maximum context length".** The upstream model accepts less context than OmniRoute reports. Set a smaller context window for that model in `~/.pi/agent/models.json`:
 
 ```json
-{ "modelOverrides": { "omniroute/glm/glm-5.3": { "contextWindow": 400000 } } }
+{
+  "providers": {
+    "omniroute": {
+      "modelOverrides": { "glm/glm-5.3": { "contextWindow": 400000 } }
+    }
+  }
+}
 ```
+
+For a profile, use its provider name, for example `omniroute-work`.
 
 ## License
 

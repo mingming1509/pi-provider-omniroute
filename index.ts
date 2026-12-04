@@ -118,14 +118,19 @@ function toPiModel(m: OmniRouteModel): ProviderModelConfig {
 		},
 	};
 
-	// OmniRoute declares the reasoning-effort tiers it accepts per model. Offer
-	// exactly those in Pi; leave Pi's defaults alone when none match its levels.
-	const tiers = Array.isArray(caps.effort_tiers) ? caps.effort_tiers.filter((t) => typeof t === "string") : [];
-	if (reasoning && PI_THINKING_LEVELS.some((level) => tiers.includes(level))) {
-		const map: Record<string, string | null> = {};
-		for (const level of PI_THINKING_LEVELS) {
-			if (tiers.includes(level)) map[level] = level;
-			else if (DEFAULT_ON_LEVELS.has(level)) map[level] = null;
+	// OmniRoute's effort vocabulary is none|low|medium|high|xhigh|max, and some
+	// models declare the tiers they accept. Offer exactly those in Pi, send
+	// "none" for Pi's "off" when declared, and never send Pi's "minimal", which
+	// OmniRoute does not know, unless a model declares it.
+	if (reasoning) {
+		const tiers = Array.isArray(caps.effort_tiers) ? caps.effort_tiers.filter((t) => typeof t === "string") : [];
+		const map: Record<string, string | null> = { minimal: null };
+		if (PI_THINKING_LEVELS.some((level) => tiers.includes(level))) {
+			for (const level of PI_THINKING_LEVELS) {
+				if (tiers.includes(level)) map[level] = level;
+				else if (DEFAULT_ON_LEVELS.has(level)) map[level] = null;
+			}
+			if (tiers.includes("none")) map.off = "none";
 		}
 		(model as { thinkingLevelMap?: Record<string, string | null> }).thinkingLevelMap = map;
 	}
@@ -163,8 +168,22 @@ async function discover(url: string, key?: string, signal?: AbortSignal): Promis
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+type Ui = { input(title: string, placeholder?: string): Promise<string | undefined> };
+/**
+ * Ask for a URL with a default. Pi's terminal UI does not show input
+ * placeholders, so the default goes in the title and empty input accepts it.
+ * Returns undefined when the user cancels.
+ */
+async function askUrl(ui: Ui, title: string, fallback: string): Promise<string | undefined> {
+	const answer = await ui.input(`${title} (Enter for ${fallback})`, fallback);
+	if (answer === undefined) return undefined;
+	return normalize(answer.trim() || fallback);
+}
+
 export default async function omniRouteProvider(pi: ExtensionAPI) {
-	const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+	// Same rule as Pi: PI_CODING_AGENT_DIR (with ~ expanded), else ~/.pi/agent.
+	const envDir = process.env.PI_CODING_AGENT_DIR;
+	const agentDir = envDir ? envDir.replace(/^~(?=$|[\\/])/, homedir()) : join(homedir(), ".pi", "agent");
 	const statePath = join(agentDir, STATE_FILE);
 
 	const load = (): State => {
@@ -191,19 +210,25 @@ export default async function omniRouteProvider(pi: ExtensionAPI) {
 	let baseUrl = envUrl || normalize(state.baseUrl || DEFAULT_URL);
 	const urls = (): Record<string, string> => ({ default: baseUrl, ...profiles });
 
-	/** Keys entered via /login this session, then Pi's stored credential. */
-	const sessionKeys: Record<string, string | undefined> = {};
+	/**
+	 * The key Pi has saved for a profile in auth.json: the /login credential, or
+	 * an API-key entry, where Pi also accepts "$VAR" / "${VAR}" references.
+	 * Read on every use, so /login and /logout take effect immediately.
+	 */
 	const storedKey = (alias: string): string | undefined => {
+		let entry: { key?: unknown; access?: unknown } | undefined;
 		try {
-			const auth = JSON.parse(readFileSync(join(agentDir, "auth.json"), "utf8")) as Record<string, { key?: string; access?: string }>;
-			const entry = auth[providerId(alias)];
-			return entry?.access || entry?.key || undefined;
+			const text = readFileSync(join(agentDir, "auth.json"), "utf8").replace(/^\uFEFF/, "");
+			entry = (JSON.parse(text) as Record<string, typeof entry>)[providerId(alias)];
 		} catch {
 			return undefined;
 		}
+		const raw = typeof entry?.access === "string" ? entry.access : typeof entry?.key === "string" ? entry.key : "";
+		const envRef = raw.match(/^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/);
+		return (envRef ? process.env[envRef[1]] : raw) || undefined;
 	};
 	const keyFor = (alias: string): string | undefined =>
-		sessionKeys[alias] || storedKey(alias) || (alias === "default" ? process.env.OMNIROUTE_API_KEY || undefined : undefined);
+		storedKey(alias) || (alias === "default" ? process.env.OMNIROUTE_API_KEY || undefined : undefined);
 
 	/** Last successfully discovered list per alias, served during Pi's offline refresh phase. */
 	const known: Record<string, ProviderModelConfig[]> = {};
@@ -223,8 +248,9 @@ export default async function omniRouteProvider(pi: ExtensionAPI) {
 			name: label,
 			baseUrl: urls()[alias],
 			api: "openai-completions",
-			// Used only when no /login credential is stored for the default profile.
-			...(alias === "default" ? { apiKey: "$OMNIROUTE_API_KEY" } : {}),
+			// Fallback for the default profile when no /login credential is stored.
+			// Only set when exported: an unset reference makes Pi's model refresh fail.
+			...(alias === "default" && process.env.OMNIROUTE_API_KEY ? { apiKey: "$OMNIROUTE_API_KEY" } : {}),
 			authHeader: true,
 			models,
 			oauth: {
@@ -249,7 +275,6 @@ export default async function omniRouteProvider(pi: ExtensionAPI) {
 						if (!envUrl) save({ ...load(), baseUrl: endpoint });
 						baseUrl = endpoint;
 					}
-					sessionKeys[alias] = key;
 					register(alias, models);
 					return { access: key, refresh: key, expires: Number.MAX_SAFE_INTEGER };
 				},
@@ -303,13 +328,14 @@ export default async function omniRouteProvider(pi: ExtensionAPI) {
 			}
 
 			if (action === "Add") {
-				const alias = (target ?? (await ctx.ui.input("Profile alias (lowercase letters, digits, hyphens)", "work")))?.trim();
+				const alias = (target ?? (await ctx.ui.input("Profile alias, e.g. work (lowercase letters, digits, hyphens)", "work")))?.trim();
 				if (!alias) return;
 				if (alias === "default" || !validAlias.test(alias) || profiles[alias]) {
 					ctx.ui.notify(`Invalid or existing alias: ${alias}`, "error");
 					return;
 				}
-				const url = normalize((await ctx.ui.input("OmniRoute API endpoint", DEFAULT_URL)) || "");
+				const url = await askUrl(ctx.ui, `OmniRoute endpoint for ${alias}`, DEFAULT_URL);
+				if (url === undefined) return;
 				if (!isHttpUrl(url)) {
 					ctx.ui.notify("Invalid http(s) endpoint", "error");
 					return;
@@ -324,8 +350,20 @@ export default async function omniRouteProvider(pi: ExtensionAPI) {
 					ctx.ui.notify(errorText(error), "error");
 					return;
 				}
-				register(alias, []);
-				ctx.ui.notify(`Added ${providerId(alias)} at ${url}. Run /login ${providerId(alias)} to save its key.`, "info");
+				// A re-added alias may still have a saved key: load its models right away.
+				let models: ProviderModelConfig[] = [];
+				try {
+					models = await discover(url, keyFor(alias));
+				} catch {
+					// No key yet, or the server is down.
+				}
+				register(alias, models);
+				ctx.ui.notify(
+					models.length > 0
+						? `Added ${providerId(alias)} at ${url}: ${models.length} models. Select with /model ${providerId(alias)}/<id>`
+						: `Added ${providerId(alias)} at ${url}. Run /login ${providerId(alias)} to save its key.`,
+					"info",
+				);
 				return;
 			}
 
@@ -342,7 +380,6 @@ export default async function omniRouteProvider(pi: ExtensionAPI) {
 				if (next.profiles) delete next.profiles[alias];
 				save(next);
 				delete profiles[alias];
-				delete sessionKeys[alias];
 				delete known[alias];
 				pi.unregisterProvider(providerId(alias));
 				ctx.ui.notify(`Removed ${alias}. Run /logout ${providerId(alias)} to clear its saved key.`, "info");
@@ -350,7 +387,8 @@ export default async function omniRouteProvider(pi: ExtensionAPI) {
 			}
 
 			if (action === "Update endpoint") {
-				const url = normalize((await ctx.ui.input("New OmniRoute API endpoint", urls()[alias])) || "");
+				const url = await askUrl(ctx.ui, `New OmniRoute endpoint for ${alias}`, urls()[alias]);
+				if (url === undefined) return;
 				if (!isHttpUrl(url)) {
 					ctx.ui.notify("Invalid http(s) endpoint", "error");
 					return;
