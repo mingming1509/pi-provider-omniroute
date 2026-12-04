@@ -1,0 +1,11 @@
+{
+  "name": "pi-omniroute-provider",
+  "version": "0.1.0",
+  "description": "Registers OmniRoute (diegosouzapw/OmniRoute) as a model provider in the Pi coding agent, with named server profiles",
+  "type": "module",
+  "private": true,
+  "keywords": ["pi-package", "pi-extension", "omniroute"],
+  "pi": {
+    "extensions": ["./index.ts"]
+  }
+}

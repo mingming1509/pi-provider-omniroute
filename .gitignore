@@ -1,0 +1,10 @@
+# Local credentials and configuration (never commit these)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+**/auth.json
+**/omniroute.json
+**/models.json
+node_modules/
